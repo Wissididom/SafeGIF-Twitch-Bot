@@ -20,8 +20,13 @@ SCOPES = urllib.parse.quote('user:read:chat user:write:chat moderator:manage:cha
 def main():
     global TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, INITIAL_CHANNELS, SCOPES, WHISPER_ON_DELETION, WHISPER_TEXT
     if INITIAL_CHANNELS is None:
-        INITIAL_CHANNELS = input(
-            "Please enter the name of the channels you want the bot to monitor (separated by comma): ").strip()
+        try:
+            INITIAL_CHANNELS = input(
+                "Please enter the name of the channels you want the bot to monitor (separated by comma): ").strip()
+        except EOFError:
+            # No input available, e.g. in a container
+            print("\nNo channels given: set INITIAL_CHANNELS in the environment or the .env file.")
+            sys.exit(1)
     bot = Bot(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, SCOPES, INITIAL_CHANNELS.split(','), WHISPER_ON_DELETION, WHISPER_TEXT)
     if not bot.run():
         sys.exit(1)
