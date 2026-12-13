@@ -16,6 +16,9 @@ FLASH_THRESHOLD = 25
 # a value of 4 flashes per second.
 MAX_FLASHES_PER_SECOND = 1.5
 
+# Seconds to wait for an image download before giving up
+DOWNLOAD_TIMEOUT = 10
+
 
 def is_url(string):
     # Parse the string as a URL
@@ -36,40 +39,43 @@ def get_luminance_diff(luminance_frame, luminance_prev_frame):
     return diff
 
 
-def process_gif(gif_path):
+def open_image(gif_path):
     if is_url(gif_path):
-        response = requests.get(gif_path)
-        img = Image.open(BytesIO(response.content))
-    else:
-        img = Image.open(gif_path)
+        response = requests.get(gif_path, timeout=DOWNLOAD_TIMEOUT)
+        response.raise_for_status()
+        return Image.open(BytesIO(response.content))
+    return Image.open(gif_path)
 
-    if not img.is_animated:
-        print("Image is not animated.")
-        return False
 
-    duration = 0
-    num_flashes = 0
-    prev_frame = None
-    print(f"Animated: {img.is_animated}; N-Frames: {img.n_frames}; Duration: {img.info['duration']} (URL: {gif_path})")
-    for i in range(0, img.n_frames):
-        img.seek(i)
-        imgDuration = img.info['duration'];
-        if imgDuration <= 10:
-            imgDuration = 100
-        duration += imgDuration
-        frame = numpy.array(img.convert('RGB'))
+def process_gif(gif_path):
+    with open_image(gif_path) as img:
+        # Formats without animation support (e.g. JPEG) have no is_animated attribute
+        if not getattr(img, 'is_animated', False):
+            print("Image is not animated.")
+            return False
 
-        # If not the first frame calculate diff to previous frame
-        # If too much average diff in luminance the frame transition is considered a flash
-        if i != 0:
-            luminance_diff = get_luminance_diff(frame, prev_frame)
-            average_diff = numpy.average(luminance_diff)
+        duration = 0
+        num_flashes = 0
+        prev_frame = None
+        print(f"Animated: {img.is_animated}; N-Frames: {img.n_frames}; Duration: {img.info.get('duration')} (URL: {gif_path})")
+        for i in range(0, img.n_frames):
+            img.seek(i)
+            # Frames without a (usable) duration are shown for 100ms by most browsers
+            imgDuration = img.info.get('duration') or 0
+            if imgDuration <= 10:
+                imgDuration = 100
+            duration += imgDuration
+            frame = numpy.array(img.convert('RGB'))
 
-            if average_diff >= FLASH_THRESHOLD:
-                num_flashes += 1
+            # If not the first frame calculate diff to previous frame
+            # If too much average diff in luminance the frame transition is considered a flash
+            if i != 0:
+                luminance_diff = get_luminance_diff(frame, prev_frame)
+                average_diff = numpy.average(luminance_diff)
 
-        prev_frame = frame
+                if average_diff >= FLASH_THRESHOLD:
+                    num_flashes += 1
 
-    img.close()
+            prev_frame = frame
 
     return num_flashes * (1000 / duration) >= MAX_FLASHES_PER_SECOND
