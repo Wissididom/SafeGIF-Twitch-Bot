@@ -54,7 +54,7 @@ Then edit `.env`:
 | `TWITCH_CLIENT_ID`     | Client ID of your Twitch application. If unset, a built-in default client ID is used.                        |
 | `TWITCH_CLIENT_SECRET` | Client secret of your Twitch application, used to refresh the access token.                                  |
 | `INITIAL_CHANNELS`     | Comma-separated list of channel logins to watch, e.g. `channel_one,channel_two`. Asked for at start if unset. |
-| `WHISPER_ON_DELETION`  | Whether to whisper the sender after deleting a message. Currently ignored: whispers are always on.           |
+| `WHISPER_ON_DELETION`  | Whether to whisper the sender after deleting a message (`True`/`False`, default `True`).                    |
 | `WHISPER_TEXT`         | Text of the whisper sent to the sender.                                                                      |
 
 ## Usage
