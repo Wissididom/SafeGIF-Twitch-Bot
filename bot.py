@@ -1,9 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 import os.path
 import json
 import requests
 import websocket
 import time
 import rel
+import traceback
 from threading import Thread
 
 import api as safegif
@@ -18,6 +20,11 @@ tokens = {
 }
 
 class Bot:
+    # Downloading and analysing images runs on these threads, so a slow image doesn't
+    # hold up the EventSub connection (other chat messages, keepalives, reconnects)
+    ANALYSIS_THREADS = 4
+    analysis_pool = ThreadPoolExecutor(max_workers=ANALYSIS_THREADS, thread_name_prefix='analysis')
+
     def __init__(self, client_id: str, client_secret: str, scopes: str, initial_channels: list[str], whisper_on_deletion: bool,
                  whisper_text: str = None):
         self.client_id = client_id
@@ -181,11 +188,7 @@ class Bot:
             print(f"channel.chat.message: {json.dumps(data)}")
             # https://dev.twitch.tv/docs/eventsub/eventsub-subscription-types/#channelchatmessage
             # https://dev.twitch.tv/docs/eventsub/eventsub-reference/#channel-chat-message-event
-            chat_message_event = data['payload']['event']
-            for url in self.animated_image_urls(chat_message_event):
-                # Stop at the first unsafe image: one deletion and one whisper per message are enough
-                if self.handle_safegif(url, chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id']):
-                    break
+            self.analysis_pool.submit(self.check_message, data['payload']['event'])
         else:
             print(f"EventSub Data: {json.dumps(data)}")
 
@@ -318,3 +321,15 @@ class Bot:
 
     def send_whisper(self, from_user_id: str, to_user_id: str, message: str):
         return self.post(f'https://api.twitch.tv/helix/whispers?from_user_id={from_user_id}&to_user_id={to_user_id}', json={'message': message})
+
+    def check_message(self, chat_message_event):
+        # Runs on an analysis thread
+        try:
+            for url in self.animated_image_urls(chat_message_event):
+                # Stop at the first unsafe image: one deletion and one whisper per message are enough
+                if self.handle_safegif(url, chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id']):
+                    break
+        except Exception:
+            # The pool would otherwise swallow the error silently
+            print(f"Error checking message {chat_message_event.get('message_id')}:")
+            traceback.print_exc()
