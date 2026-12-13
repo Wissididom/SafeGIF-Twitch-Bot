@@ -38,7 +38,7 @@ jobs:
           pyinstaller main.py
           cd dist/main
           chmod +x main
-          mv main SafeLink-Twitch-Bot
+          mv main SafeGIF-Twitch-Bot
           cd ../..
 
       - name: Upload artifact
