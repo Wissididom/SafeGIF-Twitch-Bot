@@ -136,7 +136,7 @@ docker logs -f safegif
 ## Testing
 
 ```sh
-pip install pytest
+pip install -r requirements-ci.txt
 pytest -m "not network"
 ```
 
@@ -161,7 +161,7 @@ The `Build` GitHub Actions workflow packages the bot with
 push to `main` and each pull request. To build locally:
 
 ```sh
-pip install pyinstaller
+pip install -r requirements-ci.txt
 pyinstaller main.py --name SafeGIF-Twitch-Bot
 ```
 

@@ -39,11 +39,10 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
+          cache-dependency-path: requirements*.txt
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
-          python -m pip install -r requirements.txt pyinstaller
+        run: python -m pip install -r requirements-ci.txt
 
       # --name sets the executable's name (SafeGIF-Twitch-Bot, or SafeGIF-Twitch-Bot.exe on
       # Windows) and its folder, dist/SafeGIF-Twitch-Bot
