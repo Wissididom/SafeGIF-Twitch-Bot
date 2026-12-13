@@ -8,7 +8,6 @@ from threading import Thread
 
 import api as safegif
 
-alreadySubscribedToEvent = False
 tokens = {
   'access_token': None,
   'refresh_token': None,
@@ -89,52 +88,90 @@ class Bot:
         except ValueError:
             return None
 
+    EVENTSUB_URL = "wss://eventsub.wss.twitch.tv/ws"
+    RECONNECT_DELAY = 5  # seconds
+
     def connect_eventsub(self):
         # websocket.enableTrace(True)
-        ws = websocket.WebSocketApp("wss://eventsub.wss.twitch.tv/ws",
+        # self.ws is the connection whose session holds the subscriptions.
+        # self.pending_ws is the connection to the reconnect_url during a session_reconnect.
+        self.ws = None
+        self.pending_ws = None
+        self.open_websocket(self.EVENTSUB_URL)
+        rel.signal(2, rel.abort)  # Keyboard Interrupt
+        rel.dispatch()
+
+    def open_websocket(self, url: str):
+        ws = websocket.WebSocketApp(url,
                               on_open=self.on_open,
                               on_message=self.on_message,
                               on_error=self.on_error,
                               on_close=self.on_close)
-        ws.run_forever(dispatcher=rel, reconnect=5)  # Set dispatcher to automatic reconnection, 5 second reconnect delay if connection closed unexpectedly
-        rel.signal(2, rel.abort)  # Keyboard Interrupt
-        rel.dispatch()
+        # No automatic reconnect: a new connection is a new EventSub session without
+        # subscriptions, so on_close opens one through session_welcome instead.
+        ws.run_forever(dispatcher=rel, reconnect=0)
+        return ws
+
+    def reconnect_eventsub(self):
+        print("Reconnecting to EventSub...")
+        self.open_websocket(self.EVENTSUB_URL)
 
     def on_open(self, ws):
         print("EventSub connection established!")
 
     def on_close(self, ws, close_status_code, close_msg):
-        print("EventSub connection closed!")
+        print(f"EventSub connection closed! ({close_status_code}: {close_msg})")
+        if ws is self.pending_ws:
+            # The connection to the reconnect_url failed
+            self.pending_ws = None
+            if self.ws is None:
+                self.schedule_reconnect()
+        elif ws is self.ws:
+            # The active connection was lost; a pending reconnect_url connection takes over if there is one
+            self.ws = None
+            if self.pending_ws is None:
+                self.schedule_reconnect()
+        elif self.ws is None and self.pending_ws is None:
+            # A new connection closed before its session_welcome
+            self.schedule_reconnect()
+        # Otherwise it is the old connection we closed after a session_reconnect
+
+    def schedule_reconnect(self):
+        rel.timeout(self.RECONNECT_DELAY, self.reconnect_eventsub)
 
     def on_error(self, ws, error):
         print(error)
 
     def on_message(self, ws, message) -> None:
-        global alreadySubscribedToEvent, tokens
+        global tokens
         data = json.loads(message)
-        if data['metadata']['message_type'] == 'session_welcome':
+        message_type = data['metadata']['message_type']
+        if message_type == 'session_welcome':
             print(f"session_welcome: {json.dumps(data)}")
-            if alreadySubscribedToEvent:
+            if ws is self.pending_ws:
+                # Reconnected through session_reconnect: the subscriptions moved with the session.
+                old_ws = self.ws
+                self.ws = ws
+                self.pending_ws = None
+                if old_ws is not None:
+                    old_ws.close(timeout=0)  # don't block the event loop waiting for the close reply
                 return
+            # New session: it has no subscriptions yet
+            self.ws = ws
             id = data['payload']['session']['id']
             for initial_channel in self.initial_channels:
                 subscription = self.create_eventsub_subscription('channel.chat.message', '1', {'broadcaster_user_id': self.get_twitch_user(initial_channel.lower())['id'], 'user_id': tokens['user_id']}, id)
                 print(f'{initial_channel}-Subscription: {subscription.status_code}: {subscription.text}')
-            alreadySubscribedToEvent = True
-        elif data['metadata']['message_type'] == 'session_keepalive':
+        elif message_type == 'session_keepalive':
             print(f"session_keepalive: {json.dumps(data)}")
-        elif data['metadata']['message_type'] == 'session_reconnect':
+        elif message_type == 'session_reconnect':
             print(f"session_reconnect: {json.dumps(data)}")
-            ws2 = websocket.WebSocketApp(data['payload']['session']['reconnect_url'],
-                              on_open=self.on_open,
-                              on_message=self.on_message,
-                              on_error=self.on_error,
-                              on_close=self.on_close)
-            ws2.run_forever(dispatcher=rel, reconnect=5)  # Set dispatcher to automatic reconnection, 5 second reconnect delay if connection closed unexpectedly
-            ws.close()
-            ws = ws2
-            rel.signal(2, rel.abort)  # Keyboard Interrupt
-            rel.dispatch()
+            # Keep the old connection open until the new one sends session_welcome
+            self.pending_ws = self.open_websocket(data['payload']['session']['reconnect_url'])
+        elif message_type == 'revocation':
+            print(f"revocation: {json.dumps(data)}")
+        elif message_type != 'notification':
+            print(f"EventSub Data: {json.dumps(data)}")
         elif data['payload']['subscription']['type'] == 'channel.chat.message':
             print(f"channel.chat.message: {json.dumps(data)}")
             # https://dev.twitch.tv/docs/eventsub/eventsub-subscription-types/#channelchatmessage
