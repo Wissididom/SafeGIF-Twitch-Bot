@@ -30,7 +30,7 @@ seizure. It can also whisper the sender to explain why the message was removed.
 
 ## Requirements
 
-- A recent Python 3 release (one supported by the pinned `numpy` and `opencv-python` versions)
+- Python 3.12 or newer (required by the pinned `numpy` version)
 - A Twitch application, created in the
   [Twitch Developer Console](https://dev.twitch.tv/console/apps)
 - A Twitch account for the bot that is a **moderator** in every channel it
