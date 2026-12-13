@@ -86,6 +86,7 @@ Then edit `.env`:
 | `WHISPER_ON_DELETION`  | Whether to whisper the sender after deleting a message (`True`/`False`, default `True`).                    |
 | `WHISPER_TEXT`         | Text of the whisper sent to the sender.                                                                      |
 | `FOLLOW_WCAG`          | `True` to judge animations by the WCAG 2.2 flash thresholds instead of the bot's stricter default (see below). |
+| `LOG_LEVEL`            | How much to log: `DEBUG` (every EventSub message and analysis), `INFO` (default), `WARNING` or `ERROR`. |
 
 ## Usage
 

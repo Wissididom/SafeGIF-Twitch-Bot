@@ -1,3 +1,4 @@
+import logging
 import math
 import os
 
@@ -7,6 +8,8 @@ import requests
 import urllib.parse
 from io import BytesIO
 from PIL import Image
+
+logger = logging.getLogger(__name__)
 
 # These values are not backed by a standard. They were tuned on the images in
 # test_epilepsy.py: every brightness-change threshold from 21 to 24 separates the
@@ -144,14 +147,14 @@ def max_flashes_in_one_second(directions, start_times, loop_duration):
     return most
 
 
-def process_wcag(rgb_frames, durations):
+def process_wcag(rgb_frames, durations, gif_path=None):
     states = [wcag_frame_state(frame) for frame in rgb_frames]
     general, red = zip(*(wcag_transition(states[i - 1], states[i]) for i in range(len(states))))
     start_times = [sum(durations[:i]) for i in range(len(durations))]
     loop_duration = sum(durations)
     general_flashes = max_flashes_in_one_second(general, start_times, loop_duration)
     red_flashes = max_flashes_in_one_second(red, start_times, loop_duration)
-    print(f"WCAG: at most {general_flashes:.1f} general and {red_flashes:.1f} red flashes in one second")
+    logger.debug(f"{gif_path}: at most {general_flashes:.1f} general and {red_flashes:.1f} red flashes in one second (WCAG)")
     return general_flashes > WCAG_MAX_FLASHES_PER_ONE_SECOND or red_flashes > WCAG_MAX_FLASHES_PER_ONE_SECOND
 
 
@@ -169,12 +172,12 @@ def process_gif(gif_path, follow_wcag=None):
     with open_image(gif_path) as img:
         # Formats without animation support (e.g. JPEG) have no is_animated attribute
         if not getattr(img, 'is_animated', False):
-            print("Image is not animated.")
+            logger.debug(f"{gif_path}: not animated")
             return False
 
         durations = []
         frames = []
-        print(f"Animated: {img.is_animated}; N-Frames: {img.n_frames}; Duration: {img.info.get('duration')} (URL: {gif_path})")
+        logger.debug(f"{gif_path}: {img.n_frames} frames")
         for i in range(0, img.n_frames):
             img.seek(i)
             # Frames without a (usable) duration are shown for 100ms by most browsers
@@ -185,11 +188,11 @@ def process_gif(gif_path, follow_wcag=None):
             frames.append(numpy.array(img.convert('RGB')))
 
     if follow_wcag:
-        return process_wcag(frames, durations)
+        return process_wcag(frames, durations, gif_path)
 
     frames = [cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) for frame in frames]
     # frames[-1] -> frames[0] is the transition back to the start of the loop
     transitions = [get_luminance_changes(frames[i], frames[i - 1]) for i in range(len(frames))]
     flashes_per_second = count_flashes(transitions) * (1000 / sum(durations))
-    print(f"Flashes per second: {flashes_per_second:.2f}")
+    logger.debug(f"{gif_path}: {flashes_per_second:.2f} flashes per second")
     return flashes_per_second > MAX_FLASHES_PER_SECOND
