@@ -56,6 +56,16 @@ than 3 red flashes in any one second while looping.
 WCAG mode is more lenient than the default: some animations the default
 blocks (for example 1–3 flashes per second) pass under WCAG.
 
+## Nightly builds
+
+Ready-to-run builds for Windows, Linux and macOS (Apple Silicon) of the latest
+`main` are published every night as the
+[`nightly` pre-release](https://github.com/Wissididom/SafeGIF-Twitch-Bot/releases/tag/nightly),
+when `main` has changed. Unzip the file for your system and run
+`SafeGIF-Twitch-Bot` (`SafeGIF-Twitch-Bot.exe` on Windows) with a `.env` file
+next to it, as described below. These are development builds and may contain
+unfinished changes.
+
 ## Requirements
 
 - Python 3.12 or newer (required by the pinned `numpy` version)

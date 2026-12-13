@@ -1,0 +1,82 @@
+name: Nightly
+
+on:
+  schedule:
+    # Every night at 02:17 UTC (off the full hour, when GitHub's scheduler is busiest)
+    - cron: '17 2 * * *'
+  # "Run workflow" on the Actions tab builds even if nothing changed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: check for changes
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Compare with the last nightly build
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # The nightly tag points at the commit of the last nightly build (empty if there is none yet)
+          nightly_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/nightly" --jq .sha 2>/dev/null || true)
+          if [ "$EVENT" = workflow_dispatch ] || [ "$nightly_sha" != "$GITHUB_SHA" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No changes since the last nightly build ($nightly_sha)"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    uses: ./.github/workflows/build.yml
+
+  release:
+    name: publish nightly release
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # to move the nightly tag and update the release
+    steps:
+      - name: Download builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: SafeGIF-Twitch-Bot-*
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ls -l dist
+          notes="Automatic build of [\`${SHA::7}\`](https://github.com/$GITHUB_REPOSITORY/commit/$SHA) from $(date -u '+%Y-%m-%d %H:%M UTC').
+
+          This is a development build of the latest \`main\`, updated every night when \`main\` has changed. It may contain unfinished or broken changes."
+          if gh release view nightly > /dev/null 2>&1; then
+            # Update the existing release in place, so watchers don't get a new release every night
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$SHA" -F force=true > /dev/null
+            gh release upload nightly dist/*.zip --clobber
+            gh release edit nightly --notes "$notes"
+          else
+            gh release create nightly dist/*.zip --prerelease --latest=false --target "$SHA" \
+              --title "Nightly build" --notes "$notes"
+          fi
