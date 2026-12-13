@@ -403,8 +403,21 @@ class Bot:
     def send_whisper(self, from_user_id: str, to_user_id: str, message: str):
         return self.post(f'https://api.twitch.tv/helix/whispers?from_user_id={from_user_id}&to_user_id={to_user_id}', json={'message': message})
 
+    # Twitch doesn't allow deleting messages of the broadcaster or of moderators
+    EXEMPT_BADGES = {'broadcaster', 'moderator', 'lead_moderator'}
+
+    def is_exempt(self, chat_message_event) -> bool:
+        badges = {badge['set_id'] for badge in chat_message_event.get('badges') or []}
+        return chat_message_event['chatter_user_id'] == chat_message_event['broadcaster_user_id'] or bool(badges & self.EXEMPT_BADGES)
+
     def check_message(self, chat_message_event):
         # Runs on an analysis thread
+        if self.is_exempt(chat_message_event):
+            fragments = chat_message_event['message']['fragments'] or []
+            if any(fragment['type'] in ('emote', 'cheermote') for fragment in fragments):
+                print(f"Ignoring message {chat_message_event['message_id']} from {chat_message_event['chatter_user_login']}: "
+                      f"messages of the broadcaster and moderators can't be deleted")
+            return
         try:
             for url in self.animated_image_urls(chat_message_event):
                 # Stop at the first unsafe image: one deletion and one whisper per message are enough
