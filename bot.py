@@ -177,41 +177,50 @@ class Bot:
             # https://dev.twitch.tv/docs/eventsub/eventsub-subscription-types/#channelchatmessage
             # https://dev.twitch.tv/docs/eventsub/eventsub-reference/#channel-chat-message-event
             chat_message_event = data['payload']['event']
-            for fragment in chat_message_event['message']['fragments']:
-                if fragment['type'] == 'cheermote':
-                    # https://dev.twitch.tv/docs/api/reference/#get-cheermotes
-                    cheermotes = self.get_cheermotes(chat_message_event['broadcaster_user_id']).json()['data']
-                    for cheermote in cheermotes:
-                        if cheermote['prefix'] != fragment['cheermote']['prefix']:
-                            continue
-                        for tier in cheermote['tiers']:
-                            self.handle_safegif(tier['dark']['animated']['4'], chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id'])
-                            self.handle_safegif(tier['light']['animated']['4'], chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id'])
-                if fragment['type'] == 'emote':
-                    for fmt in fragment['emote']['format']:
-                        if fmt == 'static':
-                            continue
-                        self.handle_safegif(f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/light/3.0", chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id'])
-                        self.handle_safegif(f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/dark/3.0", chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id'])
+            for url in self.animated_image_urls(chat_message_event):
+                # Stop at the first unsafe image: one deletion and one whisper per message are enough
+                if self.handle_safegif(url, chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id']):
+                    break
         else:
             print(f"EventSub Data: {json.dumps(data)}")
 
-    def handle_safegif(self, url: str, broadcaster_id: str, moderator_id: str, user_id: str, message_id: str):
-        if safegif.process_gif(url):
-            print(f'{url} - True')
-            response = self.delete_chat_message(broadcaster_id, moderator_id, message_id)
-            if response.status_code == 204:
-                print('Successfully deleted message')
-                if self.whisper_text is not None and self.whisper_on_deletion:
-                    response = self.send_whisper(moderator_id, user_id, self.whisper_text)
-                    if response.status_code == 204:
-                        print(f'Successfully sent or silently dropped whisper message to ID {user_id}')
-                    else:
-                        print(f'Error sending whisper: {response.status_code}: {response.text}')
-            else:
-                print('Failed to delete the message!')
-        else:
+    def animated_image_urls(self, chat_message_event):
+        # Yields the URLs of the animated emotes and cheermotes in a chat message
+        for fragment in chat_message_event['message']['fragments']:
+            if fragment['type'] == 'cheermote':
+                # https://dev.twitch.tv/docs/api/reference/#get-cheermotes
+                cheermotes = self.get_cheermotes(chat_message_event['broadcaster_user_id']).json()['data']
+                for cheermote in cheermotes:
+                    if cheermote['prefix'] != fragment['cheermote']['prefix']:
+                        continue
+                    for tier in cheermote['tiers']:
+                        yield tier['dark']['animated']['4']
+                        yield tier['light']['animated']['4']
+            if fragment['type'] == 'emote':
+                for fmt in fragment['emote']['format']:
+                    if fmt == 'static':
+                        continue
+                    yield f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/light/3.0"
+                    yield f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/dark/3.0"
+
+    def handle_safegif(self, url: str, broadcaster_id: str, moderator_id: str, user_id: str, message_id: str) -> bool:
+        # Returns True if the image is unsafe (whether or not the deletion worked)
+        if not safegif.process_gif(url):
             print(f'{url} - False')
+            return False
+        print(f'{url} - True')
+        response = self.delete_chat_message(broadcaster_id, moderator_id, message_id)
+        if response.status_code == 204:
+            print('Successfully deleted message')
+            if self.whisper_text is not None and self.whisper_on_deletion:
+                response = self.send_whisper(moderator_id, user_id, self.whisper_text)
+                if response.status_code == 204:
+                    print(f'Successfully sent or silently dropped whisper message to ID {user_id}')
+                else:
+                    print(f'Error sending whisper: {response.status_code}: {response.text}')
+        else:
+            print('Failed to delete the message!')
+        return True
 
     def get_cheermotes(self, broadcaster_id: str):
         return self.get(f'https://api.twitch.tv/helix/bits/cheermotes?broadcaster_id={broadcaster_id}')
