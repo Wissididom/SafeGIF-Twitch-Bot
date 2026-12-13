@@ -15,6 +15,11 @@ seizure. It can also whisper the sender to explain why the message was removed.
      downloaded and analysed.
    - **Cheermotes**: the animated light and dark images of every tier of the
      cheermote are analysed.
+   - **7TV, BetterTTV and FrankerFaceZ emotes**: to Twitch these are plain
+     text, so the words of the message are matched against the channel's and
+     the global emotes of these services, which are fetched every 10 minutes.
+     Animated matches are analysed. Set `THIRD_PARTY_EMOTES=False` to turn this
+     off.
 3. The analysis (`api.py`) walks through the animation frame by frame,
    converts each frame to greyscale and measures how much the pixels brighten
    and how much they darken compared to the previous frame, including the jump
@@ -27,9 +32,29 @@ seizure. It can also whisper the sender to explain why the message was removed.
    whispers the sender.
 
 > [!NOTE]
-> The thresholds were found by trial and error and are not based on a medical
-> standard. The bot reduces risk but cannot guarantee that every harmful
-> animation is caught.
+> The default thresholds were found by trial and error and are not based on a
+> medical standard. In either mode, the bot reduces risk but cannot guarantee
+> that every harmful animation is caught.
+
+### WCAG mode
+
+With `FOLLOW_WCAG=True`, animations are judged by the thresholds of
+[WCAG 2.2 success criterion 2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html)
+instead: an animation is unsafe if it has more than 3 general flashes or more
+than 3 red flashes in any one second while looping.
+
+- A general flash is a pair of opposing changes in relative luminance of 10%
+  or more, where the darker state is below 0.8.
+- A red flash is a pair of opposing transitions to or from a saturated red
+  (R/(R+G+B) ≥ 0.8) with a chromaticity change of more than 0.2 in CIE 1976
+  u′v′.
+- WCAG only counts flashes that cover a quarter of a 10° visual field
+  (341×256 px), which an emote in chat never reaches. The bot instead counts a
+  change once it covers a quarter of the emote's own pixels, which is stricter
+  than WCAG.
+
+WCAG mode is more lenient than the default: some animations the default
+blocks (for example 1–3 flashes per second) pass under WCAG.
 
 ## Requirements
 
@@ -57,8 +82,10 @@ Then edit `.env`:
 | `TWITCH_CLIENT_ID`     | Client ID of your Twitch application. If unset, a built-in default client ID is used.                        |
 | `TWITCH_CLIENT_SECRET` | Client secret of your Twitch application, used to refresh the access token.                                  |
 | `INITIAL_CHANNELS`     | Comma-separated list of channel logins to watch, e.g. `channel_one,channel_two`. Asked for at start if unset. |
+| `THIRD_PARTY_EMOTES`   | `False` to stop checking 7TV, BetterTTV and FrankerFaceZ emotes (default `True`).                            |
 | `WHISPER_ON_DELETION`  | Whether to whisper the sender after deleting a message (`True`/`False`, default `True`).                    |
 | `WHISPER_TEXT`         | Text of the whisper sent to the sender.                                                                      |
+| `FOLLOW_WCAG`          | `True` to judge animations by the WCAG 2.2 flash thresholds instead of the bot's stricter default (see below). |
 
 ## Usage
 
@@ -81,17 +108,36 @@ The bot requests these scopes:
 
 Stop the bot with <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 
-## Testing
+## Docker
 
-The tests check the detection against a set of known flashing and safe GIFs,
-both local (`test_images/`) and remote, so they need internet access.
+```sh
+docker build -t safegif-twitch-bot .
+docker run -d --name safegif --restart unless-stopped \
+  --env-file .env -v safegif-data:/data safegif-twitch-bot
+docker logs -f safegif
+```
+
+- Set `INITIAL_CHANNELS` in `.env`: the container can't ask for it.
+- On the first start, `docker logs` shows the URL and code to sign in with.
+- The login is saved in the `safegif-data` volume, so it survives restarts and
+  image updates. Remove the volume to sign in again.
+
+## Testing
 
 ```sh
 pip install pytest
-pytest
+pytest -m "not network"
 ```
 
-For a readable table of expected versus actual results, run:
+These tests generate their own animations, so they run offline. The tests
+marked `network` check the detection against flashing and safe GIFs from other
+websites, and need internet access:
+
+```sh
+pytest -m network
+```
+
+For a readable table of expected versus actual results for those images, run:
 
 ```sh
 python test_epilepsy.py
