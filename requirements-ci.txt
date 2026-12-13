@@ -1,0 +1,5 @@
+# What CI installs: the bot's dependencies plus the build and test tools, pinned so
+# builds are reproducible and Dependabot keeps them up to date
+-r requirements.txt
+pyinstaller==6.22.3
+pytest==9.2.0
