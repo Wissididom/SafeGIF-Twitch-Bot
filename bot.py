@@ -23,7 +23,8 @@ class Bot:
         self.client_id = client_id
         self.client_secret = client_secret
         self.scopes = scopes
-        self.initial_channels = initial_channels
+        # Allow spaces around the names ("a, b") and ignore empty entries ("a,,b", trailing comma)
+        self.initial_channels = [channel.strip().lower() for channel in initial_channels if channel.strip()]
         self.whisper_on_deletion = whisper_on_deletion
         self.whisper_text = whisper_text
 
@@ -146,7 +147,11 @@ class Bot:
             self.ws = ws
             id = data['payload']['session']['id']
             for initial_channel in self.initial_channels:
-                subscription = self.create_eventsub_subscription('channel.chat.message', '1', {'broadcaster_user_id': self.get_twitch_user(initial_channel.lower())['id'], 'user_id': tokens['user_id']}, id)
+                broadcaster = self.get_twitch_user(initial_channel)
+                if broadcaster is None:
+                    print(f'{initial_channel}-Subscription: skipped, no Twitch user with this name exists')
+                    continue
+                subscription = self.create_eventsub_subscription('channel.chat.message', '1', {'broadcaster_user_id': broadcaster['id'], 'user_id': tokens['user_id']}, id)
                 print(f'{initial_channel}-Subscription: {subscription.status_code}: {subscription.text}')
         elif message_type == 'session_keepalive':
             print(f"session_keepalive: {json.dumps(data)}")
@@ -277,7 +282,9 @@ class Bot:
         if login is None:
             return self.get('https://api.twitch.tv/helix/users').json()['data'][0]
         else:
-            return self.get(f'https://api.twitch.tv/helix/users?login={login}').json()['data'][0]
+            # None if no user with this login exists
+            users = self.get(f'https://api.twitch.tv/helix/users?login={login}').json()['data']
+            return users[0] if users else None
 
     def create_eventsub_subscription(self, subscription_type: str, version: str, condition, session_id: str):
         return self.post(
