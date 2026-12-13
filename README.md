@@ -83,15 +83,20 @@ Stop the bot with <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 
 ## Testing
 
-The tests check the detection against a set of known flashing and safe GIFs,
-both local (`test_images/`) and remote, so they need internet access.
-
 ```sh
 pip install pytest
-pytest
+pytest -m "not network"
 ```
 
-For a readable table of expected versus actual results, run:
+These tests generate their own animations, so they run offline. The tests
+marked `network` check the detection against flashing and safe GIFs from other
+websites, and need internet access:
+
+```sh
+pytest -m network
+```
+
+For a readable table of expected versus actual results for those images, run:
 
 ```sh
 python test_epilepsy.py
