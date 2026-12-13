@@ -5,16 +5,21 @@ import urllib.parse
 from io import BytesIO
 from PIL import Image
 
-# These values are not backed by resources just random guesses (trial and error)
+# These values are not backed by a standard. They were tuned on the images in
+# test_epilepsy.py: every brightness-change threshold from 21 to 24 separates the
+# safe from the unsafe images, so the values sit in the middle of that range.
 
-# Defines the minimum amount of average luminosity change to the previous frame
-# for a frame to be considered a flash.
-FLASH_THRESHOLD = 25
+# The minimum average brightness change (0-255) of the pixels between two frames
+# for the transition to count as half of a flash. Brightening and darkening are
+# measured separately, so motion (some pixels brighten while others darken)
+# doesn't count as a flash.
+FLASH_THRESHOLD = 22
 
-# The maximum amount of flashing frames per second for a gif not to be rejected.
-# For example a gif with a looping duration of 500ms and 2 flashes will result in
-# a value of 4 flashes per second.
-MAX_FLASHES_PER_SECOND = 1.5
+# The maximum number of flashes per second for an animation not to be rejected.
+# A flash is a pair of opposing changes (brighter then darker, or darker then
+# brighter), as in WCAG. For example, an animation with a looping duration of
+# 500ms and 2 flashes per loop has 4 flashes per second.
+MAX_FLASHES_PER_SECOND = 0.5
 
 # Seconds to wait for an image download before giving up
 DOWNLOAD_TIMEOUT = 10
@@ -28,15 +33,26 @@ def is_url(string):
     return bool(parsed.scheme)
 
 
-def get_luminance_diff(luminance_frame, luminance_prev_frame):
-    bgr = cv2.cvtColor(luminance_frame, cv2.COLOR_RGB2BGR)
-    luminances = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+def get_luminance_changes(luminances, prev_luminances):
+    # Returns the average brightening and the average darkening of the pixels
+    brightening = numpy.average(cv2.subtract(luminances, prev_luminances))
+    darkening = numpy.average(cv2.subtract(prev_luminances, luminances))
+    return brightening, darkening
 
-    prev_bgr = cv2.cvtColor(luminance_prev_frame, cv2.COLOR_RGB2BGR)
-    prev_luminances = cv2.cvtColor(prev_bgr, cv2.COLOR_BGR2GRAY)
 
-    diff = cv2.subtract(luminances, prev_luminances)
-    return diff
+def count_flashes(transitions):
+    # transitions: (brightening, darkening) per frame transition, in order, including
+    # the transition from the last frame back to the first one, since animations loop.
+    # Returns the number of flashes per loop: pairs of opposing changes.
+    directions = []
+    for brightening, darkening in transitions:
+        if max(brightening, darkening) >= FLASH_THRESHOLD:
+            directions.append(1 if brightening >= darkening else -1)
+    if len(directions) < 2:
+        return 0
+    # Count the changes of direction around the loop; every flash has two of them
+    direction_changes = sum(1 for i in range(len(directions)) if directions[i] != directions[i - 1])
+    return direction_changes / 2
 
 
 def open_image(gif_path):
@@ -55,8 +71,7 @@ def process_gif(gif_path):
             return False
 
         duration = 0
-        num_flashes = 0
-        prev_frame = None
+        frames = []
         print(f"Animated: {img.is_animated}; N-Frames: {img.n_frames}; Duration: {img.info.get('duration')} (URL: {gif_path})")
         for i in range(0, img.n_frames):
             img.seek(i)
@@ -65,17 +80,10 @@ def process_gif(gif_path):
             if imgDuration <= 10:
                 imgDuration = 100
             duration += imgDuration
-            frame = numpy.array(img.convert('RGB'))
+            frames.append(cv2.cvtColor(numpy.array(img.convert('RGB')), cv2.COLOR_RGB2GRAY))
 
-            # If not the first frame calculate diff to previous frame
-            # If too much average diff in luminance the frame transition is considered a flash
-            if i != 0:
-                luminance_diff = get_luminance_diff(frame, prev_frame)
-                average_diff = numpy.average(luminance_diff)
-
-                if average_diff >= FLASH_THRESHOLD:
-                    num_flashes += 1
-
-            prev_frame = frame
-
-    return num_flashes * (1000 / duration) >= MAX_FLASHES_PER_SECOND
+    # frames[-1] -> frames[0] is the transition back to the start of the loop
+    transitions = [get_luminance_changes(frames[i], frames[i - 1]) for i in range(len(frames))]
+    flashes_per_second = count_flashes(transitions) * (1000 / duration)
+    print(f"Flashes per second: {flashes_per_second:.2f}")
+    return flashes_per_second > MAX_FLASHES_PER_SECOND
