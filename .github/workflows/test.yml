@@ -8,6 +8,13 @@ on:
     branches:
       - main
   pull_request:
+  # Reused by the nightly workflow
+  workflow_call:
+
+# Cancel a pull request's tests when a newer commit is pushed to it
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -16,21 +23,25 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Prepare Python
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: Install dependencies
         run: |
-          python3 -m venv venv
-          source venv/bin/activate
-          pip3 install pip --upgrade
-          pip3 install wheel
-          pip3 install -r requirements.txt
-          pip3 install pytest
+          python -m pip install --upgrade pip wheel
+          python -m pip install -r requirements.txt pytest
 
       - name: Run offline tests
-        run: ./venv/bin/pytest -m "not network"
+        run: python -m pytest -m "not network"
 
       # These download images from other websites, which may be down or change
       - name: Run online tests
-        run: ./venv/bin/pytest -m network
+        run: python -m pytest -m network
         continue-on-error: true

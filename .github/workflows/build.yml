@@ -8,23 +8,39 @@ on:
     branches:
       - main
   pull_request:
+  # Reused by the nightly workflow
+  workflow_call:
+
+# Cancel a pull request's build when a newer commit is pushed to it
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    name: build
+    name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: macos-latest
+            platform: macos-arm64
       fail-fast: false
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+          cache: pip
 
       - name: Install dependencies
         run: |
@@ -36,8 +52,24 @@ jobs:
       - name: Build
         run: pyinstaller main.py --name SafeGIF-Twitch-Bot
 
+      # Zip on the runner: artifacts don't keep file permissions, so the Linux and macOS
+      # executables would lose their executable bit
+      - name: Package
+        shell: bash
+        env:
+          ARCHIVE: SafeGIF-Twitch-Bot-${{ matrix.platform }}.zip
+        run: |
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "../$ARCHIVE" SafeGIF-Twitch-Bot
+          else
+            zip -r -y "../$ARCHIVE" SafeGIF-Twitch-Bot
+          fi
+
+      # Uploaded as the zip itself, so downloading it doesn't give a zip inside a zip
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: SafeGIF-Twitch-Bot-${{ matrix.os }}.zip
-          path: dist/SafeGIF-Twitch-Bot/
+          path: SafeGIF-Twitch-Bot-${{ matrix.platform }}.zip
+          archive: false
+          if-no-files-found: error
