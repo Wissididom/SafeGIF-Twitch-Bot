@@ -56,23 +56,37 @@ class Bot:
             tokens['user_code'] = dcf['user_code']
             tokens['verification_uri'] = dcf['verification_uri']
             print(f"Open {tokens['verification_uri']} and enter {tokens['user_code']} there!")
-            token_response = requests.post(f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scope={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code")
-            while token_response.status_code == 400:
-                time.sleep(5)
-                token_response = requests.post(f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scope={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code")
-            if token_response.ok:
-                token_json = token_response.json()
-                tokens['access_token'] = token_json['access_token']
-                tokens['refresh_token'] = token_json['refresh_token']
-                tokens['user_id'] = self.get_twitch_user()['id']
-            if tokens is None:
-                print(f"Token Response Status Code is not below 400 (Status Code: {token_response.status_code})")
+            token_url = f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scopes={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code"
+            interval = dcf.get('interval', 5)
+            deadline = time.monotonic() + dcf.get('expires_in', 1800)
+            token_response = requests.post(token_url)
+            # Twitch answers 400 "authorization_pending" until the user has entered the code.
+            # Any other error (expired or invalid code, denied access) ends the flow.
+            while token_response.status_code == 400 and self.dcf_error(token_response) == 'authorization_pending':
+                if time.monotonic() >= deadline:
+                    print("The code expired before it was entered. Please restart the bot to get a new one.")
+                    return False
+                time.sleep(interval)
+                token_response = requests.post(token_url)
+            if not token_response.ok:
+                print(f"Getting the token failed (Status Code: {token_response.status_code}): {token_response.text}")
                 return False
+            token_json = token_response.json()
+            tokens['access_token'] = token_json['access_token']
+            tokens['refresh_token'] = token_json['refresh_token']
+            tokens['user_id'] = self.get_twitch_user()['id']
             with open('.tokens.json', 'w') as fp:
                 json.dump(tokens, fp)
             Thread(daemon = True, target = self.validation_loop).start()
             self.connect_eventsub()
             return True
+
+    @staticmethod
+    def dcf_error(response) -> str | None:
+        try:
+            return response.json().get('message')
+        except ValueError:
+            return None
 
     EVENTSUB_URL = "wss://eventsub.wss.twitch.tv/ws"
     RECONNECT_DELAY = 5  # seconds
@@ -232,46 +246,37 @@ class Bot:
 
     def refresh_token(self):
         global tokens
-        refresh_result = self.post(
-            f'https://id.twitch.tv/oauth2/token?client_id={self.client_id}&client_secret={self.client_secret}&grant_type=refresh_token&refresh_token={tokens.refresh_token}')
-        if token.status_code == 401: # Refresh failed
-            # TODO: Start new DCF
-            print("Refreshing tokens failed")
-            return
-        refresh_json = refresh_result.json()
-        if refresh_result.status_code >= 200 and refresh_result.status_code < 300:
-            # Successfully refreshed
+        # Call requests directly instead of self.post: self.post calls refresh_token on a 401,
+        # which would recurse forever if the refresh itself is rejected.
+        data = {
+            'client_id': self.client_id,
+            'grant_type': 'refresh_token',
+            'refresh_token': tokens['refresh_token']
+        }
+        if self.client_secret:
+            data['client_secret'] = self.client_secret
+        refresh_result = requests.post('https://id.twitch.tv/oauth2/token', data=data)
+        if refresh_result.ok:
+            refresh_json = refresh_result.json()
             tokens['access_token'] = refresh_json['access_token']
-            tokens.refresh_token = refresh_json['refresh_token']
+            tokens['refresh_token'] = refresh_json['refresh_token']
             with open('.tokens.json', 'w') as fp:
                 json.dump(tokens, fp)
             print('Successfully refreshed tokens!')
             return True
         else:
-            # Refresh failed
-            print(f'Failed refreshing tokens: {json.dump(refresh_json)}')
+            # TODO: Start new DCF
+            print(f'Failed refreshing tokens: {refresh_result.status_code}: {refresh_result.text}')
             return False
 
     def validate_token(self):
-        global tokens
-        res = self.get(
-            'https://id.twitch.tv/oauth2/validate')
-        if res.status_code is None:
-            print(f'Unhandled network error! res.status_code is None {res}')
-            return False
-        if res.status_code == 401:
-            return refresh_token()
-        elif res.status_code >= 200 and res.status_code < 300:
+        # self.get already refreshes the token and retries once on a 401
+        res = self.get('https://id.twitch.tv/oauth2/validate')
+        if res.ok:
             print('Successfully validated tokens!')
             return True
-        else:
-            print(f'Unhandled validation error: {json.dump(res.json())}')
-            return False
-        json = token.json()
-        tokens['access_token'] = json['access_token']
-        tokens.refresh_token = json['refresh_token']
-        with open('.tokens.json', 'w') as fp:
-            json.dump(tokens, fp)
+        print(f'Failed validating tokens: {res.status_code}: {res.text}')
+        return False
 
     def get_twitch_user(self, login: str = None):
         if login is None:
