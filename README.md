@@ -15,6 +15,11 @@ seizure. It can also whisper the sender to explain why the message was removed.
      downloaded and analysed.
    - **Cheermotes**: the animated light and dark images of every tier of the
      cheermote are analysed.
+   - **7TV, BetterTTV and FrankerFaceZ emotes**: to Twitch these are plain
+     text, so the words of the message are matched against the channel's and
+     the global emotes of these services, which are fetched every 10 minutes.
+     Animated matches are analysed. Set `THIRD_PARTY_EMOTES=False` to turn this
+     off.
 3. The analysis (`api.py`) walks through the GIF frame by frame, converts each
    frame to greyscale and measures the average luminance change from the
    previous frame. A change of at least `FLASH_THRESHOLD` (25) counts as a
@@ -54,6 +59,7 @@ Then edit `.env`:
 | `TWITCH_CLIENT_ID`     | Client ID of your Twitch application. If unset, a built-in default client ID is used.                        |
 | `TWITCH_CLIENT_SECRET` | Client secret of your Twitch application, used to refresh the access token.                                  |
 | `INITIAL_CHANNELS`     | Comma-separated list of channel logins to watch, e.g. `channel_one,channel_two`. Asked for at start if unset. |
+| `THIRD_PARTY_EMOTES`   | `False` to stop checking 7TV, BetterTTV and FrankerFaceZ emotes (default `True`).                            |
 | `WHISPER_ON_DELETION`  | Whether to whisper the sender after deleting a message (`True`/`False`, default `True`).                    |
 | `WHISPER_TEXT`         | Text of the whisper sent to the sender.                                                                      |
 

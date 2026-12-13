@@ -7,6 +7,7 @@ import rel
 from threading import Thread
 
 import api as safegif
+import third_party_emotes
 
 tokens = {
   'access_token': None,
@@ -201,6 +202,9 @@ class Bot:
                     for tier in cheermote['tiers']:
                         yield tier['dark']['animated']['4']
                         yield tier['light']['animated']['4']
+            if fragment['type'] == 'text':
+                # 7TV, BetterTTV and FrankerFaceZ emotes are plain text to Twitch
+                yield from third_party_emotes.animated_emote_urls(chat_message_event['broadcaster_user_id'], fragment['text'])
             if fragment['type'] == 'emote':
                 for fmt in fragment['emote']['format']:
                     if fmt == 'static':
