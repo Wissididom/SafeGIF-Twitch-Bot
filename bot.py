@@ -1,14 +1,19 @@
 from concurrent.futures import ThreadPoolExecutor
 import os.path
 import json
+from collections import OrderedDict
+from threading import Lock
 import requests
 import websocket
+import socket
 import time
+from threading import RLock
 import rel
 import traceback
 from threading import Thread
 
 import api as safegif
+import third_party_emotes
 
 tokens = {
   'access_token': None,
@@ -45,49 +50,51 @@ class Bot:
         if os.path.isfile('.tokens.json'):
             with open('.tokens.json') as token_file:
                 tokens = json.load(token_file)
-            validated = self.validate_token()
-            if validated:
-                Thread(daemon = True, target = self.validation_loop).start()
-                self.connect_eventsub()
-                return True
-            else:
+            # Refreshes the token if needed, and signs in again if that fails
+            if not self.validate_token():
                 return False
-        else:
-            dcf_response = requests.post(f"https://id.twitch.tv/oauth2/device?client_id={self.client_id}&scopes={self.scopes}")
-            dcf = None
-            if dcf_response.ok:
-                dcf = dcf_response.json()
-            if dcf is None:
-                print(f"DCF Response Status Code is not below 400 (Status Code: {dcf_response.status_code})")
+        elif not self.device_code_flow():
+            return False
+        Thread(daemon = True, target = self.validation_loop).start()
+        self.connect_eventsub()
+        return True
+
+    def device_code_flow(self) -> bool:
+        # Signs in with Twitch's Device Code Flow and saves the tokens
+        global tokens
+        dcf_response = requests.post(f"https://id.twitch.tv/oauth2/device?client_id={self.client_id}&scopes={self.scopes}")
+        dcf = None
+        if dcf_response.ok:
+            dcf = dcf_response.json()
+        if dcf is None:
+            print(f"DCF Response Status Code is not below 400 (Status Code: {dcf_response.status_code})")
+            return False
+        tokens['device_code'] = dcf['device_code']
+        tokens['user_code'] = dcf['user_code']
+        tokens['verification_uri'] = dcf['verification_uri']
+        print(f"Open {tokens['verification_uri']} and enter {tokens['user_code']} there!")
+        token_url = f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scopes={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code"
+        interval = dcf.get('interval', 5)
+        deadline = time.monotonic() + dcf.get('expires_in', 1800)
+        token_response = requests.post(token_url)
+        # Twitch answers 400 "authorization_pending" until the user has entered the code.
+        # Any other error (expired or invalid code, denied access) ends the flow.
+        while token_response.status_code == 400 and self.dcf_error(token_response) == 'authorization_pending':
+            if time.monotonic() >= deadline:
+                print("The code expired before it was entered.")
                 return False
-            tokens['device_code'] = dcf['device_code']
-            tokens['user_code'] = dcf['user_code']
-            tokens['verification_uri'] = dcf['verification_uri']
-            print(f"Open {tokens['verification_uri']} and enter {tokens['user_code']} there!")
-            token_url = f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scopes={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code"
-            interval = dcf.get('interval', 5)
-            deadline = time.monotonic() + dcf.get('expires_in', 1800)
+            time.sleep(interval)
             token_response = requests.post(token_url)
-            # Twitch answers 400 "authorization_pending" until the user has entered the code.
-            # Any other error (expired or invalid code, denied access) ends the flow.
-            while token_response.status_code == 400 and self.dcf_error(token_response) == 'authorization_pending':
-                if time.monotonic() >= deadline:
-                    print("The code expired before it was entered. Please restart the bot to get a new one.")
-                    return False
-                time.sleep(interval)
-                token_response = requests.post(token_url)
-            if not token_response.ok:
-                print(f"Getting the token failed (Status Code: {token_response.status_code}): {token_response.text}")
-                return False
-            token_json = token_response.json()
-            tokens['access_token'] = token_json['access_token']
-            tokens['refresh_token'] = token_json['refresh_token']
-            tokens['user_id'] = self.get_twitch_user()['id']
-            with open('.tokens.json', 'w') as fp:
-                json.dump(tokens, fp)
-            Thread(daemon = True, target = self.validation_loop).start()
-            self.connect_eventsub()
-            return True
+        if not token_response.ok:
+            print(f"Getting the token failed (Status Code: {token_response.status_code}): {token_response.text}")
+            return False
+        token_json = token_response.json()
+        tokens['access_token'] = token_json['access_token']
+        tokens['refresh_token'] = token_json['refresh_token']
+        tokens['user_id'] = self.get_twitch_user()['id']
+        with open('.tokens.json', 'w') as fp:
+            json.dump(tokens, fp)
+        return True
 
     @staticmethod
     def dcf_error(response) -> str | None:
@@ -98,6 +105,8 @@ class Bot:
 
     EVENTSUB_URL = "wss://eventsub.wss.twitch.tv/ws"
     RECONNECT_DELAY = 5  # seconds
+    KEEPALIVE_CHECK_INTERVAL = 1  # seconds
+    KEEPALIVE_GRACE = 5  # seconds of delay to allow on top of keepalive_timeout_seconds
 
     def connect_eventsub(self):
         # websocket.enableTrace(True)
@@ -105,6 +114,10 @@ class Bot:
         # self.pending_ws is the connection to the reconnect_url during a session_reconnect.
         self.ws = None
         self.pending_ws = None
+        # Twitch sends a message at least every keepalive_timeout_seconds (from session_welcome)
+        self.keepalive_timeout = None
+        self.last_message_at = time.monotonic()
+        rel.timeout(self.KEEPALIVE_CHECK_INTERVAL, self.check_keepalive)
         self.open_websocket(self.EVENTSUB_URL)
         rel.signal(2, rel.abort)  # Keyboard Interrupt
         rel.dispatch()
@@ -147,6 +160,21 @@ class Bot:
     def schedule_reconnect(self):
         rel.timeout(self.RECONNECT_DELAY, self.reconnect_eventsub)
 
+    def check_keepalive(self):
+        # Runs every KEEPALIVE_CHECK_INTERVAL seconds on the event loop
+        if self.ws is not None and self.keepalive_timeout is not None:
+            silent_for = time.monotonic() - self.last_message_at
+            if silent_for > self.keepalive_timeout + self.KEEPALIVE_GRACE:
+                print(f"No message from EventSub for {silent_for:.0f} seconds, reconnecting...")
+                self.keepalive_timeout = None
+                # Shut the socket down so websocket-client handles it like a lost connection:
+                # on_close then reconnects as usual
+                try:
+                    self.ws.sock.sock.shutdown(socket.SHUT_RDWR)
+                except (AttributeError, OSError) as e:
+                    print(f"Failed to shut down the EventSub socket: {e}")
+        return True  # keep the timer running
+
     def on_error(self, ws, error):
         print(error)
 
@@ -154,8 +182,11 @@ class Bot:
         global tokens
         data = json.loads(message)
         message_type = data['metadata']['message_type']
+        if ws is self.ws or message_type == 'session_welcome':
+            self.last_message_at = time.monotonic()
         if message_type == 'session_welcome':
             print(f"session_welcome: {json.dumps(data)}")
+            self.keepalive_timeout = data['payload']['session'].get('keepalive_timeout_seconds')
             if ws is self.pending_ws:
                 # Reconnected through session_reconnect: the subscriptions moved with the session.
                 old_ws = self.ws
@@ -197,13 +228,16 @@ class Bot:
         for fragment in chat_message_event['message']['fragments']:
             if fragment['type'] == 'cheermote':
                 # https://dev.twitch.tv/docs/api/reference/#get-cheermotes
-                cheermotes = self.get_cheermotes(chat_message_event['broadcaster_user_id']).json()['data']
+                cheermotes = self.get_cheermote_list(chat_message_event['broadcaster_user_id'])
                 for cheermote in cheermotes:
                     if cheermote['prefix'] != fragment['cheermote']['prefix']:
                         continue
                     for tier in cheermote['tiers']:
                         yield tier['dark']['animated']['4']
                         yield tier['light']['animated']['4']
+            if fragment['type'] == 'text':
+                # 7TV, BetterTTV and FrankerFaceZ emotes are plain text to Twitch
+                yield from third_party_emotes.animated_emote_urls(chat_message_event['broadcaster_user_id'], fragment['text'])
             if fragment['type'] == 'emote':
                 for fmt in fragment['emote']['format']:
                     if fmt == 'static':
@@ -211,9 +245,43 @@ class Bot:
                     yield f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/light/3.0"
                     yield f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/dark/3.0"
 
+    # Emote and cheermote images never change once published, so each URL's result is
+    # remembered (up to RESULT_CACHE_SIZE URLs, least recently used ones are dropped)
+    RESULT_CACHE_SIZE = 5000
+    _result_cache = OrderedDict()
+    _result_cache_lock = Lock()
+
+    def is_unsafe(self, url: str) -> bool:
+        with self._result_cache_lock:
+            if url in self._result_cache:
+                self._result_cache.move_to_end(url)
+                return self._result_cache[url]
+        # Analyse outside the lock so other threads aren't blocked; errors aren't cached
+        unsafe = safegif.process_gif(url)
+        with self._result_cache_lock:
+            self._result_cache[url] = unsafe
+            while len(self._result_cache) > self.RESULT_CACHE_SIZE:
+                self._result_cache.popitem(last=False)
+        return unsafe
+
+    # A channel's cheermotes rarely change, so they are fetched at most once per CHEERMOTE_CACHE_SECONDS
+    CHEERMOTE_CACHE_SECONDS = 60 * 60
+    _cheermote_cache = {}  # broadcaster_id -> (fetched_at, cheermotes)
+    _cheermote_cache_lock = Lock()
+
+    def get_cheermote_list(self, broadcaster_id: str):
+        with self._cheermote_cache_lock:
+            cached = self._cheermote_cache.get(broadcaster_id)
+            if cached is not None and time.monotonic() - cached[0] < self.CHEERMOTE_CACHE_SECONDS:
+                return cached[1]
+        cheermotes = self.get_cheermotes(broadcaster_id).json()['data']
+        with self._cheermote_cache_lock:
+            self._cheermote_cache[broadcaster_id] = (time.monotonic(), cheermotes)
+        return cheermotes
+
     def handle_safegif(self, url: str, broadcaster_id: str, moderator_id: str, user_id: str, message_id: str) -> bool:
         # Returns True if the image is unsafe (whether or not the deletion worked)
-        if not safegif.process_gif(url):
+        if not self.is_unsafe(url):
             print(f'{url} - False')
             return False
         print(f'{url} - True')
@@ -235,56 +303,69 @@ class Bot:
 
     def get(self, url: str, firstTry: bool = True):
         global tokens
-        response = requests.get(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {tokens['access_token']}"})
+        access_token = tokens['access_token']
+        response = requests.get(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"})
         if response.status_code == 401 and firstTry:
-            self.refresh_token()
+            self.refresh_token(access_token)
             return self.get(url, False)
         return response
 
     def post(self, url: str, json = None, firstTry: bool = True):
         global tokens
         response = None
+        access_token = tokens['access_token']
         if json is None:
-            response = requests.post(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {tokens['access_token']}"})
+            response = requests.post(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"})
         else:
-            response = requests.post(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {tokens['access_token']}"}, json=json)
+            response = requests.post(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"}, json=json)
         if response.status_code == 401 and firstTry:
-            self.refresh_token()
+            self.refresh_token(access_token)
             return self.post(url, json, False)
         return response
 
     def delete(self, url: str, firstTry: bool = True):
         global tokens
-        response = requests.delete(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {tokens['access_token']}"})
+        access_token = tokens['access_token']
+        response = requests.delete(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"})
         if response.status_code == 401 and firstTry:
-            self.refresh_token()
+            self.refresh_token(access_token)
             return self.delete(url, False)
         return response
 
-    def refresh_token(self):
+    # Serialises refreshing, so threads that get a 401 at the same time don't each refresh
+    # (refresh tokens of public clients can only be used once). Reentrant because signing
+    # in again looks up the bot's user, which may call refresh_token again.
+    token_lock = RLock()
+
+    def refresh_token(self, expired_access_token: str = None):
         global tokens
-        # Call requests directly instead of self.post: self.post calls refresh_token on a 401,
-        # which would recurse forever if the refresh itself is rejected.
-        data = {
-            'client_id': self.client_id,
-            'grant_type': 'refresh_token',
-            'refresh_token': tokens['refresh_token']
-        }
-        if self.client_secret:
-            data['client_secret'] = self.client_secret
-        refresh_result = requests.post('https://id.twitch.tv/oauth2/token', data=data)
-        if refresh_result.ok:
-            refresh_json = refresh_result.json()
-            tokens['access_token'] = refresh_json['access_token']
-            tokens['refresh_token'] = refresh_json['refresh_token']
-            with open('.tokens.json', 'w') as fp:
-                json.dump(tokens, fp)
-            print('Successfully refreshed tokens!')
-            return True
-        else:
-            # TODO: Start new DCF
+        with self.token_lock:
+            if expired_access_token is not None and tokens['access_token'] != expired_access_token:
+                # Another thread already got a new token while this one waited
+                return True
+            # Call requests directly instead of self.post: self.post calls refresh_token on a 401,
+            # which would recurse forever if the refresh itself is rejected.
+            data = {
+                'client_id': self.client_id,
+                'grant_type': 'refresh_token',
+                'refresh_token': tokens['refresh_token']
+            }
+            if self.client_secret:
+                data['client_secret'] = self.client_secret
+            refresh_result = requests.post('https://id.twitch.tv/oauth2/token', data=data)
+            if refresh_result.ok:
+                refresh_json = refresh_result.json()
+                tokens['access_token'] = refresh_json['access_token']
+                tokens['refresh_token'] = refresh_json['refresh_token']
+                with open('.tokens.json', 'w') as fp:
+                    json.dump(tokens, fp)
+                print('Successfully refreshed tokens!')
+                return True
+            # The refresh token expired or was revoked (e.g. unused for 30 days or the
+            # connection was removed in the Twitch settings): sign in again
             print(f'Failed refreshing tokens: {refresh_result.status_code}: {refresh_result.text}')
-            return False
+            print('Signing in again...')
+            return self.device_code_flow()
 
     def validate_token(self):
         # self.get already refreshes the token and retries once on a 401
