@@ -15,11 +15,14 @@ seizure. It can also whisper the sender to explain why the message was removed.
      downloaded and analysed.
    - **Cheermotes**: the animated light and dark images of every tier of the
      cheermote are analysed.
-3. The analysis (`api.py`) walks through the GIF frame by frame, converts each
-   frame to greyscale and measures the average luminance change from the
-   previous frame. A change of at least `FLASH_THRESHOLD` (25) counts as a
-   flash. If the animation has `MAX_FLASHES_PER_SECOND` (1.5) or more flashes
-   per second of loop time, it is treated as unsafe.
+3. The analysis (`api.py`) walks through the animation frame by frame,
+   converts each frame to greyscale and measures how much the pixels brighten
+   and how much they darken compared to the previous frame, including the jump
+   from the last frame back to the first. A transition counts when either
+   direction reaches `FLASH_THRESHOLD` (22). A flash is a pair of opposing
+   transitions (brighter then darker, or the reverse). If the animation has
+   more than `MAX_FLASHES_PER_SECOND` (0.5) flashes per second of loop time,
+   it is treated as unsafe.
 4. If an animation is unsafe, the bot deletes the message and, if enabled,
    whispers the sender.
 
