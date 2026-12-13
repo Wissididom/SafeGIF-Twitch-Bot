@@ -109,3 +109,7 @@ pyinstaller main.py --name SafeGIF-Twitch-Bot
 ```
 
 The executable is written to `dist/SafeGIF-Twitch-Bot/`.
+
+## License
+
+[MIT](LICENSE)
