@@ -1,4 +1,5 @@
 import os
+import sys
 import urllib.parse
 
 from dotenv import load_dotenv
@@ -22,7 +23,8 @@ def main():
         INITIAL_CHANNELS = input(
             "Please enter the name of the channels you want the bot to monitor (separated by comma): ").strip()
     bot = Bot(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, SCOPES, INITIAL_CHANNELS.split(','), WHISPER_ON_DELETION, WHISPER_TEXT)
-    bot.run()
+    if not bot.run():
+        sys.exit(1)
 
 
 if __name__ == '__main__':
