@@ -27,9 +27,29 @@ seizure. It can also whisper the sender to explain why the message was removed.
    whispers the sender.
 
 > [!NOTE]
-> The thresholds were found by trial and error and are not based on a medical
-> standard. The bot reduces risk but cannot guarantee that every harmful
-> animation is caught.
+> The default thresholds were found by trial and error and are not based on a
+> medical standard. In either mode, the bot reduces risk but cannot guarantee
+> that every harmful animation is caught.
+
+### WCAG mode
+
+With `FOLLOW_WCAG=True`, animations are judged by the thresholds of
+[WCAG 2.2 success criterion 2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html)
+instead: an animation is unsafe if it has more than 3 general flashes or more
+than 3 red flashes in any one second while looping.
+
+- A general flash is a pair of opposing changes in relative luminance of 10%
+  or more, where the darker state is below 0.8.
+- A red flash is a pair of opposing transitions to or from a saturated red
+  (R/(R+G+B) ≥ 0.8) with a chromaticity change of more than 0.2 in CIE 1976
+  u′v′.
+- WCAG only counts flashes that cover a quarter of a 10° visual field
+  (341×256 px), which an emote in chat never reaches. The bot instead counts a
+  change once it covers a quarter of the emote's own pixels, which is stricter
+  than WCAG.
+
+WCAG mode is more lenient than the default: some animations the default
+blocks (for example 1–3 flashes per second) pass under WCAG.
 
 ## Requirements
 
@@ -59,6 +79,7 @@ Then edit `.env`:
 | `INITIAL_CHANNELS`     | Comma-separated list of channel logins to watch, e.g. `channel_one,channel_two`. Asked for at start if unset. |
 | `WHISPER_ON_DELETION`  | Whether to whisper the sender after deleting a message (`True`/`False`, default `True`).                    |
 | `WHISPER_TEXT`         | Text of the whisper sent to the sender.                                                                      |
+| `FOLLOW_WCAG`          | `True` to judge animations by the WCAG 2.2 flash thresholds instead of the bot's stricter default (see below). |
 
 ## Usage
 
