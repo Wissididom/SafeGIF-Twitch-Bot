@@ -1,0 +1,9 @@
+.git
+.github
+.env
+.tokens.json
+venv
+.venv
+__pycache__
+test_images
+test_*.py

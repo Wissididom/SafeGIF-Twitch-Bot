@@ -81,6 +81,20 @@ The bot requests these scopes:
 
 Stop the bot with <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 
+## Docker
+
+```sh
+docker build -t safegif-twitch-bot .
+docker run -d --name safegif --restart unless-stopped \
+  --env-file .env -v safegif-data:/data safegif-twitch-bot
+docker logs -f safegif
+```
+
+- Set `INITIAL_CHANNELS` in `.env`: the container can't ask for it.
+- On the first start, `docker logs` shows the URL and code to sign in with.
+- The login is saved in the `safegif-data` volume, so it survives restarts and
+  image updates. Remove the volume to sign in again.
+
 ## Testing
 
 The tests check the detection against a set of known flashing and safe GIFs,
