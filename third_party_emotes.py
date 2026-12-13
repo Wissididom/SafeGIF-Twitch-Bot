@@ -1,11 +1,14 @@
 # Animated emotes from 7TV, BetterTTV and FrankerFaceZ. To Twitch these are plain
 # text, so they are found by matching the words of a chat message against the
 # emote names of the channel and the global emote sets of these services.
+import logging
 import os
 import threading
 import time
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 # Seconds before a channel's (or the global) emote list is fetched again
 REFRESH_INTERVAL = 10 * 60
@@ -29,7 +32,7 @@ def _get_json(url):
         response.raise_for_status()
         return response.json()
     except (requests.RequestException, ValueError) as e:
-        print(f'Failed to get third-party emotes from {url}: {e}')
+        logger.warning(f'Failed to get third-party emotes from {url}: {e}')
         return None
 
 

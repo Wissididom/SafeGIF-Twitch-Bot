@@ -1,19 +1,20 @@
-from concurrent.futures import ThreadPoolExecutor
-import os.path
 import json
-from collections import OrderedDict
-from threading import Lock
-import requests
-import websocket
+import logging
+import os
 import socket
 import time
-from threading import RLock
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock, RLock, Thread
+
 import rel
-import traceback
-from threading import Thread
+import requests
+import websocket
 
 import api as safegif
 import third_party_emotes
+
+logger = logging.getLogger(__name__)
 
 class Bot:
     # Downloading and analysing images runs on these threads, so a slow image doesn't
@@ -76,9 +77,10 @@ class Bot:
         if dcf_response.ok:
             dcf = dcf_response.json()
         if dcf is None:
-            print(f"DCF Response Status Code is not below 400 (Status Code: {dcf_response.status_code})")
+            logger.error(f"Starting the sign-in failed: {dcf_response.status_code}: {dcf_response.text}")
             return False
-        print(f"Open {dcf['verification_uri']} and enter {dcf['user_code']} there!")
+        # Printed rather than logged: it must be shown whatever the log level is
+        print(f"Open {dcf['verification_uri']} and enter {dcf['user_code']} there!", flush=True)
         token_url = f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scopes={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code"
         interval = dcf.get('interval', 5)
         deadline = time.monotonic() + dcf.get('expires_in', 1800)
@@ -87,12 +89,12 @@ class Bot:
         # Any other error (expired or invalid code, denied access) ends the flow.
         while token_response.status_code == 400 and self.dcf_error(token_response) == 'authorization_pending':
             if time.monotonic() >= deadline:
-                print("The code expired before it was entered.")
+                logger.error("The code expired before it was entered.")
                 return False
             time.sleep(interval)
             token_response = requests.post(token_url)
         if not token_response.ok:
-            print(f"Getting the token failed (Status Code: {token_response.status_code}): {token_response.text}")
+            logger.error(f"Getting the token failed: {token_response.status_code}: {token_response.text}")
             return False
         token_json = token_response.json()
         with self.token_lock:
@@ -140,14 +142,14 @@ class Bot:
         return ws
 
     def reconnect_eventsub(self):
-        print("Reconnecting to EventSub...")
+        logger.info("Reconnecting to EventSub...")
         self.open_websocket(self.EVENTSUB_URL)
 
     def on_open(self, ws):
-        print("EventSub connection established!")
+        logger.info("EventSub connection established")
 
     def on_close(self, ws, close_status_code, close_msg):
-        print(f"EventSub connection closed! ({close_status_code}: {close_msg})")
+        logger.warning(f"EventSub connection closed ({close_status_code}: {close_msg})")
         if ws is self.pending_ws:
             # The connection to the reconnect_url failed
             self.pending_ws = None
@@ -171,18 +173,18 @@ class Bot:
         if self.ws is not None and self.keepalive_timeout is not None:
             silent_for = time.monotonic() - self.last_message_at
             if silent_for > self.keepalive_timeout + self.KEEPALIVE_GRACE:
-                print(f"No message from EventSub for {silent_for:.0f} seconds, reconnecting...")
+                logger.warning(f"No message from EventSub for {silent_for:.0f} seconds, reconnecting...")
                 self.keepalive_timeout = None
                 # Shut the socket down so websocket-client handles it like a lost connection:
                 # on_close then reconnects as usual
                 try:
                     self.ws.sock.sock.shutdown(socket.SHUT_RDWR)
                 except (AttributeError, OSError) as e:
-                    print(f"Failed to shut down the EventSub socket: {e}")
+                    logger.error(f"Failed to shut down the EventSub socket: {e}")
         return True  # keep the timer running
 
     def on_error(self, ws, error):
-        print(error)
+        logger.error(f"EventSub connection error: {error}")
 
     def on_message(self, ws, message) -> None:
         data = json.loads(message)
@@ -190,7 +192,7 @@ class Bot:
         if ws is self.ws or message_type == 'session_welcome':
             self.last_message_at = time.monotonic()
         if message_type == 'session_welcome':
-            print(f"session_welcome: {json.dumps(data)}")
+            logger.debug(f"session_welcome: {json.dumps(data)}")
             self.keepalive_timeout = data['payload']['session'].get('keepalive_timeout_seconds')
             if ws is self.pending_ws:
                 # Reconnected through session_reconnect: the subscriptions moved with the session.
@@ -206,27 +208,31 @@ class Bot:
             for initial_channel in self.initial_channels:
                 broadcaster = self.get_twitch_user(initial_channel)
                 if broadcaster is None:
-                    print(f'{initial_channel}-Subscription: skipped, no Twitch user with this name exists')
+                    logger.error(f'Not watching {initial_channel}: no Twitch user with this name exists')
                     continue
                 subscription = self.create_eventsub_subscription('channel.chat.message', '1', {'broadcaster_user_id': broadcaster['id'], 'user_id': self.tokens['user_id']}, id)
-                print(f'{initial_channel}-Subscription: {subscription.status_code}: {subscription.text}')
+                if subscription.ok:
+                    logger.info(f'Watching chat of {initial_channel}')
+                else:
+                    logger.error(f'Failed to watch chat of {initial_channel}: {subscription.status_code}: {subscription.text}')
         elif message_type == 'session_keepalive':
-            print(f"session_keepalive: {json.dumps(data)}")
+            logger.debug(f"session_keepalive: {json.dumps(data)}")
         elif message_type == 'session_reconnect':
-            print(f"session_reconnect: {json.dumps(data)}")
+            logger.info("EventSub asked to reconnect")
+            logger.debug(f"session_reconnect: {json.dumps(data)}")
             # Keep the old connection open until the new one sends session_welcome
             self.pending_ws = self.open_websocket(data['payload']['session']['reconnect_url'])
         elif message_type == 'revocation':
-            print(f"revocation: {json.dumps(data)}")
+            logger.warning(f"Twitch revoked a subscription: {json.dumps(data['payload'].get('subscription'))}")
         elif message_type != 'notification':
-            print(f"EventSub Data: {json.dumps(data)}")
+            logger.debug(f"EventSub data: {json.dumps(data)}")
         elif data['payload']['subscription']['type'] == 'channel.chat.message':
-            print(f"channel.chat.message: {json.dumps(data)}")
+            logger.debug(f"channel.chat.message: {json.dumps(data)}")
             # https://dev.twitch.tv/docs/eventsub/eventsub-subscription-types/#channelchatmessage
             # https://dev.twitch.tv/docs/eventsub/eventsub-reference/#channel-chat-message-event
             self.analysis_pool.submit(self.check_message, data['payload']['event'])
         else:
-            print(f"EventSub Data: {json.dumps(data)}")
+            logger.debug(f"EventSub data: {json.dumps(data)}")
 
     def animated_image_urls(self, chat_message_event):
         # Yields the URLs of the animated emotes and cheermotes in a chat message
@@ -287,20 +293,20 @@ class Bot:
     def handle_safegif(self, url: str, broadcaster_id: str, moderator_id: str, user_id: str, message_id: str) -> bool:
         # Returns True if the image is unsafe (whether or not the deletion worked)
         if not self.is_unsafe(url):
-            print(f'{url} - False')
+            logger.debug(f'Safe: {url}')
             return False
-        print(f'{url} - True')
+        logger.info(f'Unsafe image in message {message_id} from user {user_id}: {url}')
         response = self.delete_chat_message(broadcaster_id, moderator_id, message_id)
         if response.status_code == 204:
-            print('Successfully deleted message')
+            logger.info(f'Deleted message {message_id}')
             if self.whisper_text is not None and self.whisper_on_deletion:
                 response = self.send_whisper(moderator_id, user_id, self.whisper_text)
                 if response.status_code == 204:
-                    print(f'Successfully sent or silently dropped whisper message to ID {user_id}')
+                    logger.info(f'Whispered user {user_id} (Twitch may drop whispers silently)')
                 else:
-                    print(f'Error sending whisper: {response.status_code}: {response.text}')
+                    logger.error(f'Failed to whisper user {user_id}: {response.status_code}: {response.text}')
         else:
-            print('Failed to delete the message!')
+            logger.error(f'Failed to delete message {message_id}: {response.status_code}: {response.text}')
         return True
 
     def get_cheermotes(self, broadcaster_id: str):
@@ -359,21 +365,20 @@ class Bot:
                 self.tokens['access_token'] = refresh_json['access_token']
                 self.tokens['refresh_token'] = refresh_json['refresh_token']
                 self.save_tokens()
-                print('Successfully refreshed tokens!')
+                logger.info('Refreshed the Twitch login')
                 return True
             # The refresh token expired or was revoked (e.g. unused for 30 days or the
             # connection was removed in the Twitch settings): sign in again
-            print(f'Failed refreshing tokens: {refresh_result.status_code}: {refresh_result.text}')
-            print('Signing in again...')
+            logger.warning(f'Refreshing the Twitch login failed, signing in again: {refresh_result.status_code}: {refresh_result.text}')
             return self.device_code_flow()
 
     def validate_token(self):
         # self.get already refreshes the token and retries once on a 401
         res = self.get('https://id.twitch.tv/oauth2/validate')
         if res.ok:
-            print('Successfully validated tokens!')
+            logger.debug('Validated the Twitch login')
             return True
-        print(f'Failed validating tokens: {res.status_code}: {res.text}')
+        logger.error(f'Validating the Twitch login failed: {res.status_code}: {res.text}')
         return False
 
     def get_twitch_user(self, login: str = None):
@@ -415,8 +420,8 @@ class Bot:
         if self.is_exempt(chat_message_event):
             fragments = chat_message_event['message']['fragments'] or []
             if any(fragment['type'] in ('emote', 'cheermote') for fragment in fragments):
-                print(f"Ignoring message {chat_message_event['message_id']} from {chat_message_event['chatter_user_login']}: "
-                      f"messages of the broadcaster and moderators can't be deleted")
+                logger.info(f"Ignoring message {chat_message_event['message_id']} from {chat_message_event['chatter_user_login']}: "
+                            f"messages of the broadcaster and moderators can't be deleted")
             return
         try:
             for url in self.animated_image_urls(chat_message_event):
@@ -425,5 +430,4 @@ class Bot:
                     break
         except Exception:
             # The pool would otherwise swallow the error silently
-            print(f"Error checking message {chat_message_event.get('message_id')}:")
-            traceback.print_exc()
+            logger.exception(f"Error checking message {chat_message_event.get('message_id')}")
