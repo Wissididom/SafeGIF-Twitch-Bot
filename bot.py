@@ -15,15 +15,6 @@ from threading import Thread
 import api as safegif
 import third_party_emotes
 
-tokens = {
-  'access_token': None,
-  'refresh_token': None,
-  'device_code': None,
-  'user_code': None,
-  'verification_uri': None,
-  'user_id': None
-}
-
 class Bot:
     # Downloading and analysing images runs on these threads, so a slow image doesn't
     # hold up the EventSub connection (other chat messages, keepalives, reconnects)
@@ -39,6 +30,28 @@ class Bot:
         self.initial_channels = [channel.strip().lower() for channel in initial_channels if channel.strip()]
         self.whisper_on_deletion = whisper_on_deletion
         self.whisper_text = whisper_text
+        # The bot account's login; changed only while holding token_lock
+        self.tokens = {'access_token': None, 'refresh_token': None, 'user_id': None}
+
+    # The login is kept in this file (in the working directory) between runs
+    TOKENS_FILE = '.tokens.json'
+
+    def load_tokens(self) -> bool:
+        if not os.path.isfile(self.TOKENS_FILE):
+            return False
+        with open(self.TOKENS_FILE) as token_file:
+            saved = json.load(token_file)
+        self.tokens = {key: saved.get(key) for key in self.tokens}
+        return True
+
+    def save_tokens(self):
+        # Write to a temporary file readable only by the owner (it holds credentials), then
+        # replace the old file, so a crash while writing can't leave a broken file behind
+        temp_file = self.TOKENS_FILE + '.tmp'
+        fd = os.open(temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as fp:
+            json.dump(self.tokens, fp)
+        os.replace(temp_file, self.TOKENS_FILE)
 
     def validation_loop(self):
         while True:
@@ -46,10 +59,7 @@ class Bot:
             self.validate_token()
 
     def run(self) -> bool:
-        global tokens
-        if os.path.isfile('.tokens.json'):
-            with open('.tokens.json') as token_file:
-                tokens = json.load(token_file)
+        if self.load_tokens():
             # Refreshes the token if needed, and signs in again if that fails
             if not self.validate_token():
                 return False
@@ -61,7 +71,6 @@ class Bot:
 
     def device_code_flow(self) -> bool:
         # Signs in with Twitch's Device Code Flow and saves the tokens
-        global tokens
         dcf_response = requests.post(f"https://id.twitch.tv/oauth2/device?client_id={self.client_id}&scopes={self.scopes}")
         dcf = None
         if dcf_response.ok:
@@ -69,10 +78,7 @@ class Bot:
         if dcf is None:
             print(f"DCF Response Status Code is not below 400 (Status Code: {dcf_response.status_code})")
             return False
-        tokens['device_code'] = dcf['device_code']
-        tokens['user_code'] = dcf['user_code']
-        tokens['verification_uri'] = dcf['verification_uri']
-        print(f"Open {tokens['verification_uri']} and enter {tokens['user_code']} there!")
+        print(f"Open {dcf['verification_uri']} and enter {dcf['user_code']} there!")
         token_url = f"https://id.twitch.tv/oauth2/token?client_id={self.client_id}&scopes={self.scopes}&device_code={dcf['device_code']}&grant_type=urn:ietf:params:oauth:grant-type:device_code"
         interval = dcf.get('interval', 5)
         deadline = time.monotonic() + dcf.get('expires_in', 1800)
@@ -89,11 +95,11 @@ class Bot:
             print(f"Getting the token failed (Status Code: {token_response.status_code}): {token_response.text}")
             return False
         token_json = token_response.json()
-        tokens['access_token'] = token_json['access_token']
-        tokens['refresh_token'] = token_json['refresh_token']
-        tokens['user_id'] = self.get_twitch_user()['id']
-        with open('.tokens.json', 'w') as fp:
-            json.dump(tokens, fp)
+        with self.token_lock:
+            self.tokens['access_token'] = token_json['access_token']
+            self.tokens['refresh_token'] = token_json['refresh_token']
+            self.tokens['user_id'] = self.get_twitch_user()['id']
+            self.save_tokens()
         return True
 
     @staticmethod
@@ -179,7 +185,6 @@ class Bot:
         print(error)
 
     def on_message(self, ws, message) -> None:
-        global tokens
         data = json.loads(message)
         message_type = data['metadata']['message_type']
         if ws is self.ws or message_type == 'session_welcome':
@@ -203,7 +208,7 @@ class Bot:
                 if broadcaster is None:
                     print(f'{initial_channel}-Subscription: skipped, no Twitch user with this name exists')
                     continue
-                subscription = self.create_eventsub_subscription('channel.chat.message', '1', {'broadcaster_user_id': broadcaster['id'], 'user_id': tokens['user_id']}, id)
+                subscription = self.create_eventsub_subscription('channel.chat.message', '1', {'broadcaster_user_id': broadcaster['id'], 'user_id': self.tokens['user_id']}, id)
                 print(f'{initial_channel}-Subscription: {subscription.status_code}: {subscription.text}')
         elif message_type == 'session_keepalive':
             print(f"session_keepalive: {json.dumps(data)}")
@@ -302,8 +307,7 @@ class Bot:
         return self.get(f'https://api.twitch.tv/helix/bits/cheermotes?broadcaster_id={broadcaster_id}')
 
     def get(self, url: str, firstTry: bool = True):
-        global tokens
-        access_token = tokens['access_token']
+        access_token = self.tokens['access_token']
         response = requests.get(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"})
         if response.status_code == 401 and firstTry:
             self.refresh_token(access_token)
@@ -311,9 +315,8 @@ class Bot:
         return response
 
     def post(self, url: str, json = None, firstTry: bool = True):
-        global tokens
         response = None
-        access_token = tokens['access_token']
+        access_token = self.tokens['access_token']
         if json is None:
             response = requests.post(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"})
         else:
@@ -324,8 +327,7 @@ class Bot:
         return response
 
     def delete(self, url: str, firstTry: bool = True):
-        global tokens
-        access_token = tokens['access_token']
+        access_token = self.tokens['access_token']
         response = requests.delete(url, headers={'Client-ID': self.client_id, 'Authorization': f"Bearer {access_token}"})
         if response.status_code == 401 and firstTry:
             self.refresh_token(access_token)
@@ -338,9 +340,8 @@ class Bot:
     token_lock = RLock()
 
     def refresh_token(self, expired_access_token: str = None):
-        global tokens
         with self.token_lock:
-            if expired_access_token is not None and tokens['access_token'] != expired_access_token:
+            if expired_access_token is not None and self.tokens['access_token'] != expired_access_token:
                 # Another thread already got a new token while this one waited
                 return True
             # Call requests directly instead of self.post: self.post calls refresh_token on a 401,
@@ -348,17 +349,16 @@ class Bot:
             data = {
                 'client_id': self.client_id,
                 'grant_type': 'refresh_token',
-                'refresh_token': tokens['refresh_token']
+                'refresh_token': self.tokens['refresh_token']
             }
             if self.client_secret:
                 data['client_secret'] = self.client_secret
             refresh_result = requests.post('https://id.twitch.tv/oauth2/token', data=data)
             if refresh_result.ok:
                 refresh_json = refresh_result.json()
-                tokens['access_token'] = refresh_json['access_token']
-                tokens['refresh_token'] = refresh_json['refresh_token']
-                with open('.tokens.json', 'w') as fp:
-                    json.dump(tokens, fp)
+                self.tokens['access_token'] = refresh_json['access_token']
+                self.tokens['refresh_token'] = refresh_json['refresh_token']
+                self.save_tokens()
                 print('Successfully refreshed tokens!')
                 return True
             # The refresh token expired or was revoked (e.g. unused for 30 days or the
@@ -421,7 +421,7 @@ class Bot:
         try:
             for url in self.animated_image_urls(chat_message_event):
                 # Stop at the first unsafe image: one deletion and one whisper per message are enough
-                if self.handle_safegif(url, chat_message_event['broadcaster_user_id'], tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id']):
+                if self.handle_safegif(url, chat_message_event['broadcaster_user_id'], self.tokens['user_id'], chat_message_event['chatter_user_id'], chat_message_event['message_id']):
                     break
         except Exception:
             # The pool would otherwise swallow the error silently

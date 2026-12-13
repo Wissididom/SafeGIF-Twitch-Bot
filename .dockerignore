@@ -1,7 +1,7 @@
 .git
 .github
 .env
-.tokens.json
+.tokens.json*
 venv
 .venv
 __pycache__
