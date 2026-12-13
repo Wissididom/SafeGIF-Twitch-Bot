@@ -1,5 +1,7 @@
 import os.path
 import json
+from collections import OrderedDict
+from threading import Lock
 import requests
 import websocket
 import time
@@ -194,7 +196,7 @@ class Bot:
         for fragment in chat_message_event['message']['fragments']:
             if fragment['type'] == 'cheermote':
                 # https://dev.twitch.tv/docs/api/reference/#get-cheermotes
-                cheermotes = self.get_cheermotes(chat_message_event['broadcaster_user_id']).json()['data']
+                cheermotes = self.get_cheermote_list(chat_message_event['broadcaster_user_id'])
                 for cheermote in cheermotes:
                     if cheermote['prefix'] != fragment['cheermote']['prefix']:
                         continue
@@ -208,9 +210,43 @@ class Bot:
                     yield f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/light/3.0"
                     yield f"https://static-cdn.jtvnw.net/emoticons/v2/{fragment['emote']['id']}/{fmt}/dark/3.0"
 
+    # Emote and cheermote images never change once published, so each URL's result is
+    # remembered (up to RESULT_CACHE_SIZE URLs, least recently used ones are dropped)
+    RESULT_CACHE_SIZE = 5000
+    _result_cache = OrderedDict()
+    _result_cache_lock = Lock()
+
+    def is_unsafe(self, url: str) -> bool:
+        with self._result_cache_lock:
+            if url in self._result_cache:
+                self._result_cache.move_to_end(url)
+                return self._result_cache[url]
+        # Analyse outside the lock so other threads aren't blocked; errors aren't cached
+        unsafe = safegif.process_gif(url)
+        with self._result_cache_lock:
+            self._result_cache[url] = unsafe
+            while len(self._result_cache) > self.RESULT_CACHE_SIZE:
+                self._result_cache.popitem(last=False)
+        return unsafe
+
+    # A channel's cheermotes rarely change, so they are fetched at most once per CHEERMOTE_CACHE_SECONDS
+    CHEERMOTE_CACHE_SECONDS = 60 * 60
+    _cheermote_cache = {}  # broadcaster_id -> (fetched_at, cheermotes)
+    _cheermote_cache_lock = Lock()
+
+    def get_cheermote_list(self, broadcaster_id: str):
+        with self._cheermote_cache_lock:
+            cached = self._cheermote_cache.get(broadcaster_id)
+            if cached is not None and time.monotonic() - cached[0] < self.CHEERMOTE_CACHE_SECONDS:
+                return cached[1]
+        cheermotes = self.get_cheermotes(broadcaster_id).json()['data']
+        with self._cheermote_cache_lock:
+            self._cheermote_cache[broadcaster_id] = (time.monotonic(), cheermotes)
+        return cheermotes
+
     def handle_safegif(self, url: str, broadcaster_id: str, moderator_id: str, user_id: str, message_id: str) -> bool:
         # Returns True if the image is unsafe (whether or not the deletion worked)
-        if not safegif.process_gif(url):
+        if not self.is_unsafe(url):
             print(f'{url} - False')
             return False
         print(f'{url} - True')
