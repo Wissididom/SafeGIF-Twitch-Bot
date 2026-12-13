@@ -195,46 +195,37 @@ class Bot:
 
     def refresh_token(self):
         global tokens
-        refresh_result = self.post(
-            f'https://id.twitch.tv/oauth2/token?client_id={self.client_id}&client_secret={self.client_secret}&grant_type=refresh_token&refresh_token={tokens.refresh_token}')
-        if token.status_code == 401: # Refresh failed
-            # TODO: Start new DCF
-            print("Refreshing tokens failed")
-            return
-        refresh_json = refresh_result.json()
-        if refresh_result.status_code >= 200 and refresh_result.status_code < 300:
-            # Successfully refreshed
+        # Call requests directly instead of self.post: self.post calls refresh_token on a 401,
+        # which would recurse forever if the refresh itself is rejected.
+        data = {
+            'client_id': self.client_id,
+            'grant_type': 'refresh_token',
+            'refresh_token': tokens['refresh_token']
+        }
+        if self.client_secret:
+            data['client_secret'] = self.client_secret
+        refresh_result = requests.post('https://id.twitch.tv/oauth2/token', data=data)
+        if refresh_result.ok:
+            refresh_json = refresh_result.json()
             tokens['access_token'] = refresh_json['access_token']
-            tokens.refresh_token = refresh_json['refresh_token']
+            tokens['refresh_token'] = refresh_json['refresh_token']
             with open('.tokens.json', 'w') as fp:
                 json.dump(tokens, fp)
             print('Successfully refreshed tokens!')
             return True
         else:
-            # Refresh failed
-            print(f'Failed refreshing tokens: {json.dump(refresh_json)}')
+            # TODO: Start new DCF
+            print(f'Failed refreshing tokens: {refresh_result.status_code}: {refresh_result.text}')
             return False
 
     def validate_token(self):
-        global tokens
-        res = self.get(
-            'https://id.twitch.tv/oauth2/validate')
-        if res.status_code is None:
-            print(f'Unhandled network error! res.status_code is None {res}')
-            return False
-        if res.status_code == 401:
-            return refresh_token()
-        elif res.status_code >= 200 and res.status_code < 300:
+        # self.get already refreshes the token and retries once on a 401
+        res = self.get('https://id.twitch.tv/oauth2/validate')
+        if res.ok:
             print('Successfully validated tokens!')
             return True
-        else:
-            print(f'Unhandled validation error: {json.dump(res.json())}')
-            return False
-        json = token.json()
-        tokens['access_token'] = json['access_token']
-        tokens.refresh_token = json['refresh_token']
-        with open('.tokens.json', 'w') as fp:
-            json.dump(tokens, fp)
+        print(f'Failed validating tokens: {res.status_code}: {res.text}')
+        return False
 
     def get_twitch_user(self, login: str = None):
         if login is None:
