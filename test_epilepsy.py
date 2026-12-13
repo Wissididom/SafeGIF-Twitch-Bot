@@ -1,3 +1,5 @@
+import pytest
+
 import api as safegif
 
 
@@ -33,6 +35,7 @@ if __name__ == '__main__':
     main()
 
 
+@pytest.mark.network
 def test_epilepsy_triggering():
     images = [
         "test_images/epilepsy.gif",
@@ -52,6 +55,7 @@ def test_epilepsy_triggering():
         assert safegif.process_gif(images[i])
 
 
+@pytest.mark.network
 def test_epilepsy_safe():
     images = [
         "test_images/normal.gif",
