@@ -5,6 +5,7 @@ from collections import OrderedDict
 from threading import Lock
 import requests
 import websocket
+import socket
 import time
 import rel
 import traceback
@@ -101,6 +102,8 @@ class Bot:
 
     EVENTSUB_URL = "wss://eventsub.wss.twitch.tv/ws"
     RECONNECT_DELAY = 5  # seconds
+    KEEPALIVE_CHECK_INTERVAL = 1  # seconds
+    KEEPALIVE_GRACE = 5  # seconds of delay to allow on top of keepalive_timeout_seconds
 
     def connect_eventsub(self):
         # websocket.enableTrace(True)
@@ -108,6 +111,10 @@ class Bot:
         # self.pending_ws is the connection to the reconnect_url during a session_reconnect.
         self.ws = None
         self.pending_ws = None
+        # Twitch sends a message at least every keepalive_timeout_seconds (from session_welcome)
+        self.keepalive_timeout = None
+        self.last_message_at = time.monotonic()
+        rel.timeout(self.KEEPALIVE_CHECK_INTERVAL, self.check_keepalive)
         self.open_websocket(self.EVENTSUB_URL)
         rel.signal(2, rel.abort)  # Keyboard Interrupt
         rel.dispatch()
@@ -150,6 +157,21 @@ class Bot:
     def schedule_reconnect(self):
         rel.timeout(self.RECONNECT_DELAY, self.reconnect_eventsub)
 
+    def check_keepalive(self):
+        # Runs every KEEPALIVE_CHECK_INTERVAL seconds on the event loop
+        if self.ws is not None and self.keepalive_timeout is not None:
+            silent_for = time.monotonic() - self.last_message_at
+            if silent_for > self.keepalive_timeout + self.KEEPALIVE_GRACE:
+                print(f"No message from EventSub for {silent_for:.0f} seconds, reconnecting...")
+                self.keepalive_timeout = None
+                # Shut the socket down so websocket-client handles it like a lost connection:
+                # on_close then reconnects as usual
+                try:
+                    self.ws.sock.sock.shutdown(socket.SHUT_RDWR)
+                except (AttributeError, OSError) as e:
+                    print(f"Failed to shut down the EventSub socket: {e}")
+        return True  # keep the timer running
+
     def on_error(self, ws, error):
         print(error)
 
@@ -157,8 +179,11 @@ class Bot:
         global tokens
         data = json.loads(message)
         message_type = data['metadata']['message_type']
+        if ws is self.ws or message_type == 'session_welcome':
+            self.last_message_at = time.monotonic()
         if message_type == 'session_welcome':
             print(f"session_welcome: {json.dumps(data)}")
+            self.keepalive_timeout = data['payload']['session'].get('keepalive_timeout_seconds')
             if ws is self.pending_ws:
                 # Reconnected through session_reconnect: the subscriptions moved with the session.
                 old_ws = self.ws
