@@ -15,34 +15,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        # os: [windows-latest, ubuntu-latest, macos-latest]
-        os: [ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
       fail-fast: false
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Prepare Python (Ubuntu)
-        if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          python3 -m venv venv
-          source venv/bin/activate
-          pip3 install pip --upgrade
-          pip3 install wheel
-          pip3 install -r requirements.txt
-          pip3 install pyinstaller
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
 
-      - name: Build (Ubuntu)
+      - name: Install dependencies
         run: |
-          source venv/bin/activate
-          pyinstaller main.py
-          cd dist/main
-          chmod +x main
-          mv main SafeGIF-Twitch-Bot
-          cd ../..
+          python -m pip install --upgrade pip wheel
+          python -m pip install -r requirements.txt pyinstaller
+
+      # --name sets the executable's name (SafeGIF-Twitch-Bot, or SafeGIF-Twitch-Bot.exe on
+      # Windows) and its folder, dist/SafeGIF-Twitch-Bot
+      - name: Build
+        run: pyinstaller main.py --name SafeGIF-Twitch-Bot
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: SafeGIF-Twitch-Bot-${{ matrix.os }}.zip
-          path: dist/main/
+          path: dist/SafeGIF-Twitch-Bot/
