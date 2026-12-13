@@ -100,12 +100,12 @@ python test_epilepsy.py
 ## Building
 
 The `Build` GitHub Actions workflow packages the bot with
-[PyInstaller](https://pyinstaller.org/) on each push to `main` and each pull
-request. To build locally:
+[PyInstaller](https://pyinstaller.org/) for Windows, Linux and macOS on each
+push to `main` and each pull request. To build locally:
 
 ```sh
 pip install pyinstaller
-pyinstaller main.py
+pyinstaller main.py --name SafeGIF-Twitch-Bot
 ```
 
-The executable is written to `dist/main/`.
+The executable is written to `dist/SafeGIF-Twitch-Bot/`.
