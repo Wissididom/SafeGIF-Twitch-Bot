@@ -59,9 +59,9 @@ blocks (for example 1–3 flashes per second) pass under WCAG.
 ## Nightly builds
 
 Ready-to-run builds for Windows, Linux and macOS (Apple Silicon) of the latest
-`main` are published every night as the
-[`nightly` pre-release](https://github.com/Wissididom/SafeGIF-Twitch-Bot/releases/tag/nightly),
-when `main` has changed. Unzip the file for your system and run
+`main` are published as the
+[`nightly` pre-release](https://github.com/Wissididom/SafeGIF-Twitch-Bot/releases/tag/nightly)
+on every push to `main`. Unzip the file for your system and run
 `SafeGIF-Twitch-Bot` (`SafeGIF-Twitch-Bot.exe` on Windows) with a `.env` file
 next to it, as described below. These are development builds and may contain
 unfinished changes.
