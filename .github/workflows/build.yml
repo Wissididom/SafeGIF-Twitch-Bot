@@ -47,7 +47,7 @@ jobs:
       # --name sets the executable's name (SafeGIF-Twitch-Bot, or SafeGIF-Twitch-Bot.exe on
       # Windows) and its folder, dist/SafeGIF-Twitch-Bot
       - name: Build
-        run: pyinstaller main.py --name SafeGIF-Twitch-Bot
+        run: pyinstaller src/main.py --name SafeGIF-Twitch-Bot
 
       # Zip on the runner: artifacts don't keep file permissions, so the Linux and macOS
       # executables would lose their executable bit
