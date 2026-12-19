@@ -20,7 +20,7 @@ seizure. It can also whisper the sender to explain why the message was removed.
      the global emotes of these services, which are fetched every 10 minutes.
      Animated matches are analysed. Set `THIRD_PARTY_EMOTES=False` to turn this
      off.
-3. The analysis (`api.py`) walks through the animation frame by frame,
+3. The analysis (`src/api.py`) walks through the animation frame by frame,
    converts each frame to greyscale and measures how much the pixels brighten
    and how much they darken compared to the previous frame, including the jump
    from the last frame back to the first. A transition counts when either
@@ -101,7 +101,7 @@ Then edit `.env`:
 ## Usage
 
 ```sh
-python main.py
+python src/main.py
 ```
 
 On the first start the bot uses Twitch's
@@ -151,7 +151,7 @@ pytest -m network
 For a readable table of expected versus actual results for those images, run:
 
 ```sh
-python test_epilepsy.py
+PYTHONPATH=src python tests/test_epilepsy.py
 ```
 
 ## Building
@@ -162,7 +162,7 @@ push to `main` and each pull request. To build locally:
 
 ```sh
 pip install -r requirements-ci.txt
-pyinstaller main.py --name SafeGIF-Twitch-Bot
+pyinstaller src/main.py --name SafeGIF-Twitch-Bot
 ```
 
 The executable is written to `dist/SafeGIF-Twitch-Bot/`.

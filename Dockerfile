@@ -9,7 +9,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py ./
+COPY src/ ./
 
 # The bot keeps its Twitch login in .tokens.json in the working directory:
 # keep /data on a volume so the login survives restarts
